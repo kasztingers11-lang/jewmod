@@ -1,14 +1,26 @@
 local function launch(neoperroFlowAuthKey,inputConfig,inputEnvironment)
 local neoperroFlowAuthStable=type(_G)=='table' and _G
 local handoff=neoperroFlowAuthStable and neoperroFlowAuthStable.__neoperroFlowAuthHandoffV1
-if type(inputConfig)~='table' and type(handoff)=='table' and handoff.Pending and not handoff.Claimed
+if neoperroFlowAuthKey~=nil and type(inputConfig)~='table' and type(handoff)=='table' and handoff.Pending and not handoff.Claimed
     and handoff.Owner==coroutine.running()then
     return loadstring(game:HttpGet('https://flowauth.net/v1/loaders/56265b6f33860b070090db29d343e59a.lua'))(neoperroFlowAuthKey or handoff.Key)
 end
-local neoperroFlowAuthEnvironment=type(inputEnvironment)=='table' and inputEnvironment
-    or type(getgenv)=='function' and getgenv() or _G
+local neoperroFlowAuthEnvironment=inputEnvironment
+if type(neoperroFlowAuthEnvironment)~='table' and type(getgenv)=='function'then
+    local ok,value=pcall(getgenv)
+    if ok and type(value)=='table'then neoperroFlowAuthEnvironment=value end
+end
+if type(neoperroFlowAuthEnvironment)~='table'then
+    neoperroFlowAuthEnvironment=type(_G)=='table' and _G or type(shared)=='table' and shared or {}
+end
 if neoperroFlowAuthKey==nil then neoperroFlowAuthKey=script_key or neoperroFlowAuthEnvironment.script_key end
-if type(inputConfig)=='table'then neoperroFlowAuthEnvironment.neoperro=inputConfig end
+if type(inputConfig)~='table'then inputConfig=neoperroFlowAuthEnvironment.neoperro end
+if type(inputConfig)~='table'then inputConfig=neoperro end
+if type(inputConfig)~='table' and type(_G)=='table'then inputConfig=_G.neoperro end
+if type(inputConfig)~='table' and type(shared)=='table'then inputConfig=shared.neoperro end
+assert(type(inputConfig)=='table',
+    '[neoperro] Configuration unavailable. This executor must share getgenv() writes with loaded scripts.')
+neoperroFlowAuthEnvironment.neoperro=inputConfig
 neoperroFlowAuthEnvironment.script_key=neoperroFlowAuthKey
 
 local neoperroFlowAuthStable=type(_G)=='table' and _G or neoperroFlowAuthEnvironment
