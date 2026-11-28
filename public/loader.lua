@@ -1,12 +1,15 @@
-local neoperroFlowAuthKey=...
+local function launch(neoperroFlowAuthKey,inputConfig,inputEnvironment)
 local neoperroFlowAuthStable=type(_G)=='table' and _G
 local handoff=neoperroFlowAuthStable and neoperroFlowAuthStable.__neoperroFlowAuthHandoffV1
-if type(handoff)=='table' and handoff.Pending and not handoff.Claimed
+if type(inputConfig)~='table' and type(handoff)=='table' and handoff.Pending and not handoff.Claimed
     and handoff.Owner==coroutine.running()then
     return loadstring(game:HttpGet('https://flowauth.net/v1/loaders/56265b6f33860b070090db29d343e59a.lua'))(neoperroFlowAuthKey or handoff.Key)
 end
-local neoperroFlowAuthEnvironment=type(getgenv)=='function' and getgenv() or _G
+local neoperroFlowAuthEnvironment=type(inputEnvironment)=='table' and inputEnvironment
+    or type(getgenv)=='function' and getgenv() or _G
 if neoperroFlowAuthKey==nil then neoperroFlowAuthKey=script_key or neoperroFlowAuthEnvironment.script_key end
+if type(inputConfig)=='table'then neoperroFlowAuthEnvironment.neoperro=inputConfig end
+neoperroFlowAuthEnvironment.script_key=neoperroFlowAuthKey
 
 local neoperroFlowAuthStable=type(_G)=='table' and _G or neoperroFlowAuthEnvironment
 local neoperroFlowAuthHandoffKey='__neoperroFlowAuthHandoffV1'
@@ -56,3 +59,7 @@ neoperroFlowAuthHandoff.Owner,neoperroFlowAuthHandoff.Pending=nil,false
 neoperroFlowAuthKey=nil
 if not neoperroFlowAuthOk then error(neoperroFlowAuthResult,0)end
 return neoperroFlowAuthStable.__neoperroRuntimeV1 or neoperroFlowAuthResult
+
+end
+if type(_G)=='table'then _G.NeoperroLoader={['3.2.28']=launch}end
+return launch(...)
