@@ -1,8 +1,2 @@
 node_modules/
-.env
-.env.*
-!.env.example
 .vercel/
-.local/
-.country-data/
-test-results/
