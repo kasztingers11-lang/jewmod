@@ -3,15 +3,93 @@ if type(getgenv)=='function'then
     local ok,value=pcall(getgenv)
     if ok and type(value)=='table'then environment=value end
 end
+assert(type(environment)=='table','[neoperro] Executor environment unavailable.')
 local stable=type(_G)=='table'and _G or environment
-if type(environment.neoperro)~='table'and type(stable.neoperro)=='table'then
-    environment.neoperro=stable.neoperro
+local scopes={environment}
+if stable~=environment then scopes[#scopes+1]=stable end
+if type(shared)=='table'and shared~=environment and shared~=stable then scopes[#scopes+1]=shared end
+local function publish(key,value)
+    for _,scope in ipairs(scopes)do scope[key]=value end
 end
+local function clearOwned(key,value)
+    for _,scope in ipairs(scopes)do if scope[key]==value then scope[key]=nil end end
+end
+local function liveRuntime(value)
+    return type(value)=='table'and value.Alive==true and value.Distribution=='FlowAuth'
+        and type(value.ApplyConfig)=='function'
+end
+local recordKeys={'__neoperroLoaderAuthorizationV1','__neoperroFlowAuthSessionV1'}
 local function activeRuntime()
-    return environment.__neoperroRuntimeV1 or stable.__neoperroRuntimeV1
+    for _,scope in ipairs(scopes)do
+        local value=scope.__neoperroRuntimeV1
+        if liveRuntime(value)then return value end
+    end
+    for _,scope in ipairs(scopes)do
+        for _,key in ipairs(recordKeys)do
+            local record=scope[key]
+            if type(record)=='table'and liveRuntime(record.Runtime)then return record.Runtime end
+        end
+    end
 end
-local connectionKey,forceReload = ...
-if type(connectionKey) ~= 'string' then connectionKey = script_key or environment.script_key end
+if type(environment.neoperro)~='table'then
+    for _,scope in ipairs(scopes)do
+        if type(scope.neoperro)=='table'then environment.neoperro=scope.neoperro;break end
+    end
+end
+local connectionKey,forceReload=...
+if type(connectionKey)~='string'then connectionKey=script_key or environment.script_key end
+assert(type(environment.neoperro)=='table','[neoperro] Put your table above the loader.')
+assert(type(connectionKey)=='string'and #connectionKey>0,'[neoperro] Put script_key above your table.')
+local function clearKeyGlobals()
+    script_key=nil
+    for _,scope in ipairs(scopes)do
+        if scope.script_key==connectionKey then scope.script_key=nil end
+    end
+end
+local function matches(record,candidate)
+    if type(record)~='table'or record.Runtime~=candidate or type(record.MatchesKey)~='function'then return false end
+    local ok,accepted=pcall(record.MatchesKey,connectionKey)
+    return ok and accepted==true
+end
+local function authenticatedRuntime()
+    for _,scope in ipairs(scopes)do
+        for _,key in ipairs(recordKeys)do
+            local record=scope[key]
+            local candidate=type(record)=='table'and record.Runtime
+            if liveRuntime(candidate)and matches(record,candidate)then return candidate end
+        end
+    end
+end
+local handoffKey='__neoperroFlowAuthHandoffV1'
+for _,scope in ipairs(scopes)do
+    local pending=scope[handoffKey]
+    if type(pending)=='table'and pending.Pending then
+        local expires=pending.ExpiresAt
+        local live=type(expires)=='number'and os.clock()<=expires
+        if expires==nil and type(pending.Owner)=='thread'then
+            local ok,status=pcall(coroutine.status,pending.Owner)
+            live=ok and status~='dead'
+        end
+        if live then
+            local ok,same=false,false
+            if type(pending.MatchesKey)=='function'then ok,same=pcall(pending.MatchesKey,connectionKey)
+            else ok,same=true,pending.Key==connectionKey end
+            assert(ok and same==true,'[neoperro] Another FlowAuth startup is in progress.')
+            pending.Config=environment.neoperro
+            local candidate=activeRuntime()
+            if liveRuntime(candidate)and candidate~=pending.PreviousRuntime and type(pending.Register)=='function'then
+                pending.Register(candidate)
+                clearKeyGlobals()
+                return candidate
+            end
+            clearKeyGlobals()
+            print('[neoperro] Settings queued for the current startup; authentication was not restarted.')
+            return candidate
+        end
+        if type(pending.Cancel)=='function'then pcall(pending.Cancel)end
+        clearOwned(handoffKey,pending)
+    end
+end
 local pendingConnection = environment.__neoperroPanelToken
 environment.__neoperroPanelToken = nil
 local launch = {}
@@ -103,54 +181,88 @@ local function connectPanel()
         if not ok and environment.__neoperroPanelLaunch == launch then warn('[neoperro] ' .. problem) end
     end)
 end
-local runtime = activeRuntime()
-local function matches(record)
-    if type(record)~='table'or record.Runtime~=runtime or type(record.MatchesKey)~='function'then return false end
-    local ok,accepted=pcall(record.MatchesKey,connectionKey)
-    return ok and accepted==true
-end
-local authenticated=matches(stable.__neoperroLoaderAuthorizationV1)
-    or matches(stable.__neoperroFlowAuthSessionV1)
-if authenticated and not forceReload and type(runtime) == 'table' and runtime.Alive
-    and runtime.Distribution == 'FlowAuth' and type(runtime.ApplyConfig) == 'function' then
-    script_key = nil
-    local result = runtime:ApplyConfig(environment.neoperro)
-    if type(runtime.RefreshModDetect) == 'function' then runtime:RefreshModDetect(true) end
+local runtime=authenticatedRuntime()
+if runtime and not forceReload then
+    publish('__neoperroRuntimeV1',runtime)
+    clearKeyGlobals()
+    local result=runtime:ApplyConfig(environment.neoperro)
+    if type(runtime.RefreshModDetect)=='function'then runtime:RefreshModDetect(true)end
+    print('[neoperro] Settings updated without restarting.')
     connectPanel()
     return result
 end
 
-assert(type(environment.neoperro) == 'table', '[neoperro] Put your table above the loader.')
-assert(type(connectionKey) == 'string' and #connectionKey > 0, '[neoperro] Pass your private key in the loader call.')
-script_key=connectionKey
-environment.script_key=connectionKey
-local started,result=pcall(function()
-    local source=game:HttpGet('https://flowauth.net/v1/loaders/56265b6f33860b070090db29d343e59a.lua')
-    local program=loadstring(source,'@neoperro-flowauth')
-    assert(type(program)=='function','[neoperro] FlowAuth did not return a Lua loader.')
-    return program(connectionKey)
-end)
-script_key=nil
-environment.script_key=nil
-if not started then error(result,0)end
-local loaded = activeRuntime()
-if type(loaded)=='table'and loaded.Alive and loaded.Distribution=='FlowAuth'and type(loaded.ApplyConfig)=='function'then
-    local privateKey=connectionKey
+local authKey=connectionKey
+local previousRuntime=activeRuntime()
+local handoff={Config=environment.neoperro,Environment=environment,Key=authKey,
+    Owner=coroutine.running(),Pending=true,Claimed=false,AllowAsync=true,
+    ExpiresAt=os.clock()+60,PreviousRuntime=previousRuntime}
+local registered
+local function ownsHandoff()
+    for _,scope in ipairs(scopes)do if scope[handoffKey]==handoff then return true end end
+    return false
+end
+local function releaseHandoff()
+    clearOwned(handoffKey,handoff)
+    handoff.Pending=false
+    handoff.Config,handoff.Environment,handoff.Key,handoff.Owner=nil,nil,nil,nil
+    handoff.Register,handoff.MatchesKey,handoff.Cancel=nil,nil,nil
+    authKey=nil
+end
+handoff.MatchesKey=function(candidate)return authKey~=nil and candidate==authKey end
+handoff.Cancel=releaseHandoff
+handoff.Register=function(loaded)
+    if registered==loaded then return loaded end
+    assert(ownsHandoff()and handoff.Pending and authKey~=nil and os.clock()<=handoff.ExpiresAt,
+        '[neoperro] This FlowAuth startup was superseded or expired.')
+    assert(liveRuntime(loaded),'[neoperro] FlowAuth did not publish an active runtime.')
+    assert(loaded~=previousRuntime or handoff.Claimed,'[neoperro] FlowAuth has not replaced the previous runtime.')
+    local requested=handoff.Config
+    loaded:ApplyConfig(requested)
+    environment.neoperro=requested
+    publish('__neoperroRuntimeV1',loaded)
+    local privateKey=authKey
     local authorization={Runtime=loaded}
     authorization.MatchesKey=function(candidate)return privateKey~=nil and candidate==privateKey end
-    stable.__neoperroLoaderAuthorizationV1=authorization
+    publish('__neoperroLoaderAuthorizationV1',authorization)
     local destroy=loaded.Destroy
     if type(destroy)=='function'then
         loaded.Destroy=function(self,...)
             if self==loaded then
                 privateKey=nil
-                if stable.__neoperroLoaderAuthorizationV1==authorization then stable.__neoperroLoaderAuthorizationV1=nil end
+                clearOwned('__neoperroLoaderAuthorizationV1',authorization)
+                clearOwned('__neoperroRuntimeV1',loaded)
             end
             return destroy(self,...)
         end
     end
+    registered=loaded
+    releaseHandoff()
+    clearKeyGlobals()
+    connectPanel()
+    return loaded
 end
-connectPanel()
+publish(handoffKey,handoff)
+task.delay(60,function()
+    if handoff.Pending and ownsHandoff()and os.clock()>=handoff.ExpiresAt then
+        releaseHandoff()
+        connectionKey,pendingConnection=nil,nil
+    end
+end)
+script_key=connectionKey
+environment.script_key=connectionKey
+local started,result=pcall(function()
+    local source=game:HttpGet('https://flowauth.net/v1/loaders/56265b6f33860b070090db29d343e59a.lua')
+    local program,reason=loadstring(source,'@neoperro-flowauth')
+    assert(type(program)=='function',reason or '[neoperro] FlowAuth did not return a Lua loader.')
+    return program(connectionKey)
+end)
+clearKeyGlobals()
+if not started then releaseHandoff();error(result,0)end
+if registered then return registered end
+local loaded=liveRuntime(result)and result or activeRuntime()
+if liveRuntime(loaded)and(loaded~=previousRuntime or handoff.Claimed)then
+    return handoff.Register(loaded)
+end
+warn('[neoperro] Waiting for FlowAuth to publish its runtime; repeat runs will queue settings without restarting authentication.')
 return result
-
-
